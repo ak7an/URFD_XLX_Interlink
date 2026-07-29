@@ -30,7 +30,15 @@ namespace
         {
                 static const std::regex listenOnlyRegex(
                         "^[0-9]?[A-Z][A-Z0-9]{2,8}$", std::regex::extended);
-                return std::regex_match(callsign.GetCS(), listenOnlyRegex);
+                std::string id(callsign.GetCS());
+                const std::string::size_type end = id.find_last_not_of(' ');
+
+                if (end == std::string::npos)
+                        return false;
+
+                id.erase(end + 1);
+
+                return std::regex_match(id, listenOnlyRegex);
         }
 }
 
