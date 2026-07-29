@@ -18,10 +18,21 @@
 
 
 #include <string.h>
+#include <regex>
 #include "M17Client.h"
 #include "M17Protocol.h"
 #include "M17Packet.h"
 #include "Global.h"
+
+namespace
+{
+        bool IsValidListenOnlyId(const CCallsign &callsign)
+        {
+                static const std::regex listenOnlyRegex(
+                        "^[0-9]?[A-Z][A-Z0-9]{2,8}$", std::regex::extended);
+                return std::regex_match(callsign.GetCS(), listenOnlyRegex);
+        }
+}
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // operation
@@ -50,6 +61,7 @@ void CM17Protocol::Task(void)
 	CIp       Ip;
 	CCallsign Callsign;
 	char      ToLinkModule;
+        bool      ListenOnly;
 	std::unique_ptr<CDvHeaderPacket> Header;
 	std::unique_ptr<CDvFramePacket>  Frame;
 
@@ -85,9 +97,12 @@ void CM17Protocol::Task(void)
 				OnDvFramePacketIn(secondFrame, &Ip); // push two packet because we need a packet every 20 ms
 			}
 		}
-		else if ( IsValidConnectPacket(Buffer, Callsign, ToLinkModule) )
+		else if ( IsValidConnectPacket(Buffer, Callsign, ToLinkModule, ListenOnly) )
 		{
-			std::cout << "M17 connect packet for module " << ToLinkModule << " from " << Callsign << " at " << Ip << std::endl;
+			std::cout << "M17 " << (ListenOnly ? "listen-only" : "connect")
+                                  << " packet for module " << ToLinkModule
+                                  << " from " << Callsign
+                                  << " at " << Ip << std::endl;
 
 			// callsign authorized?
 			if ( g_GateKeeper.MayLink(Callsign, Ip, EProtocol::m17) && g_Reflector.IsValidModule(ToLinkModule) )
@@ -99,7 +114,9 @@ void CM17Protocol::Task(void)
 					Send("ACKN", Ip);
 
 					// create the client and append
-					g_Reflector.GetClients()->AddClient(std::make_shared<CM17Client>(Callsign, Ip, ToLinkModule));
+					g_Reflector.GetClients()->AddClient(
+                                                std::make_shared<CM17Client>(
+                                                        Callsign, Ip, ToLinkModule, ListenOnly));
 					g_Reflector.ReleaseClients();
 				}
 				else
@@ -194,17 +211,23 @@ void CM17Protocol::OnDvHeaderPacketIn(std::unique_ptr<CDvHeaderPacket> &Header, 
 
 		// find this client
 		std::shared_ptr<CClient>client = g_Reflector.GetClients()->FindClient(Ip, EProtocol::m17);
-		if ( client )
-		{
-			// get client callsign
-			rpt1 = client->GetCallsign();
-			// and try to open the stream
-			if ( (stream = g_Reflector.OpenStream(Header, client)) != nullptr )
-			{
-				// keep the handle
-				m_Streams[stream->GetStreamId()] = stream;
-			}
-		}
+                if ( client )
+                {
+                        auto m17Client = std::dynamic_pointer_cast<CM17Client>(client);
+
+                        if ( m17Client && !m17Client->IsListenOnly() )
+                        {
+                                // get client callsign
+                                rpt1 = client->GetCallsign();
+
+                                // and try to open the stream
+                                if ( (stream = g_Reflector.OpenStream(Header, client)) != nullptr )
+                                {
+                                        // keep the handle
+                                        m_Streams[stream->GetStreamId()] = stream;
+                                }
+                        }
+                }
 		// release
 		g_Reflector.ReleaseClients();
 
@@ -313,17 +336,37 @@ void CM17Protocol::HandleKeepalives(void)
 ////////////////////////////////////////////////////////////////////////////////////////
 // packet decoding helpers
 
-bool CM17Protocol::IsValidConnectPacket(const CBuffer &Buffer, CCallsign &callsign, char &mod)
+bool CM17Protocol::IsValidConnectPacket(const CBuffer &Buffer, CCallsign &callsign, char &mod, bool &listenOnly)
 {
-	uint8_t tag[] = { 'C', 'O', 'N', 'N' };
-	bool valid = false;
-	if (11 == Buffer.size() && 0 == Buffer.Compare(tag, 4))
-	{
-		callsign.CodeIn(Buffer.data() + 4);
-		mod = Buffer.data()[10];
-		valid = (callsign.IsValid() && IsLetter(mod));
-	}
-	return valid;
+    uint8_t connectTag[] = { 'C', 'O', 'N', 'N' };
+    uint8_t listenTag[] = { 'L', 'S', 'T', 'N' };
+    bool valid = false;
+
+    listenOnly = false;
+
+    if (11 == Buffer.size())
+    {
+            if (0 == Buffer.Compare(connectTag, 4))
+            {
+                    listenOnly = false;
+            }
+            else if (0 == Buffer.Compare(listenTag, 4))
+            {
+                    listenOnly = true;
+            }
+            else
+            {
+                    return false;
+            }
+
+            callsign.CodeIn(Buffer.data() + 4);
+            mod = Buffer.data()[10];
+
+            valid = IsLetter(mod) &&
+                    (listenOnly ? IsValidListenOnlyId(callsign) : callsign.IsValid());
+    }
+
+    return valid;
 }
 
 bool CM17Protocol::IsValidDisconnectPacket(const CBuffer &Buffer, CCallsign &callsign)
@@ -333,21 +376,23 @@ bool CM17Protocol::IsValidDisconnectPacket(const CBuffer &Buffer, CCallsign &cal
 	if ((Buffer.size() == 10) && (0 == Buffer.Compare(tag, 4)))
 	{
 		callsign.CodeIn(Buffer.data() + 4);
-		valid = callsign.IsValid();
+		valid = callsign.IsValid() || IsValidListenOnlyId(callsign);
 	}
 	return valid;
 }
 
 bool CM17Protocol::IsValidKeepAlivePacket(const CBuffer &Buffer, CCallsign &callsign)
 {
-	uint8_t tag[] = { 'P', 'O', 'N', 'G' };
-	bool valid = false;
-	if ( (Buffer.size() == 10) || (0 == Buffer.Compare(tag, 4)) )
-	{
-		callsign.CodeIn(Buffer.data() + 4);
-		valid = callsign.IsValid();
-	}
-	return valid;
+        uint8_t tag[] = { 'P', 'O', 'N', 'G' };
+        bool valid = false;
+
+        if ((Buffer.size() == 10) && (0 == Buffer.Compare(tag, 4)))
+        {
+                callsign.CodeIn(Buffer.data() + 4);
+                valid = callsign.IsValid() || IsValidListenOnlyId(callsign);
+        }
+
+        return valid;
 }
 
 bool CM17Protocol::IsValidDvPacket(const CBuffer &Buffer, std::unique_ptr<CDvHeaderPacket> &header, std::unique_ptr<CDvFramePacket> &frame)

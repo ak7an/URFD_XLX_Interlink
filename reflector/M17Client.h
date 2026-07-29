@@ -24,7 +24,7 @@ class CM17Client : public CClient
 public:
 	// constructors
 	CM17Client();
-	CM17Client(const CCallsign &, const CIp &, char);
+	CM17Client(const CCallsign &, const CIp &, char, bool listenOnly = false);
 	CM17Client(const CM17Client &);
 
 	// destructor
@@ -34,9 +34,13 @@ public:
 	const char *GetProtocolName(void) const     { return "M17"; }
 	bool IsNode(void) const                     { return true; }
 	EProtocol GetProtocol(void) const           { return EProtocol::m17; }
+        bool IsListenOnly(void) const                { return m_ListenOnly; }
 
 	// status
 	bool IsAlive(void) const;
+
+private:
+        bool m_ListenOnly;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////
