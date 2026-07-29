@@ -386,6 +386,23 @@ const std::string CCallsign::GetCS() const
 	return rval;
 }
 
+const std::string CCallsign::GetM17CS() const
+{
+	char cs[10];
+	const std::string m17_alphabet(M17CHARACTERS);
+	memset(cs, 0, sizeof(cs));
+
+	auto c = m_coded;
+	int i = 0;
+	while (c && i < (int)sizeof(cs))
+	{
+		cs[i++] = m17_alphabet[c % 40];
+		c /= 40;
+	}
+
+	return std::string(cs, i);
+}
+
 void CCallsign::GetSuffix(uint8_t *buffer) const
 {
 	memcpy(buffer, m_Suffix.c, CALLSUFFIX_LEN);
@@ -480,20 +497,21 @@ void CCallsign::CodeIn(const uint8_t *in)
 	char cs[10];
 	const std::string m17_alphabet(M17CHARACTERS);
 	memset(cs, 0, 10);
-	m_coded = in[0];
+	uint64_t coded = in[0];
 	for (int i=1; i<6; i++)
-		m_coded = (m_coded << 8) | in[i];
-	if (m_coded > 0xee6b27ffffffu) {
-		std::cerr << "Callsign code is too large, 0x" << std::hex << m_coded << std::dec << std::endl;
+		coded = (coded << 8) | in[i];
+	if (coded > 0xee6b27ffffffu) {
+		std::cerr << "Callsign code is too large, 0x" << std::hex << coded << std::dec << std::endl;
 		return;
 	}
-	auto c = m_coded;
+	auto c = coded;
 	int i = 0;
 	while (c) {
 		cs[i++] = m17_alphabet[c % 40];
 		c /= 40;
 	}
 	SetCallsign(cs);
+	m_coded = coded;
 }
 
 void CCallsign::CodeOut(uint8_t *out) const

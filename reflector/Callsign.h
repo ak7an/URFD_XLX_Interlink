@@ -94,6 +94,7 @@ public:
 	void GetCallsign(uint8_t *) const;
 	void GetCallsignString(char *) const;
 	const std::string GetCS() const;
+	const std::string GetM17CS() const;
 	uint32_t GetDmrid(void) const { return m_uiDmrid; }
 	uint16_t GetNXDNid(void) const { return m_uiNXDNid; }
 	void GetSuffix(uint8_t *) const;
