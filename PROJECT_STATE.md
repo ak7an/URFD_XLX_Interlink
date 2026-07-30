@@ -3331,3 +3331,4 @@ Implementation:
 - Included footer on Public Dashboard
 - Included footer on Sysop Dashboard
 - Scoped footer styling keeps dashboard functionality unchanged
+- Attribution footer styling was strengthened for clearer project branding while preserving the shared footer implementation
