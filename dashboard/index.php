@@ -291,6 +291,8 @@ function lookup_operator($callsign)
     }
 }
 
+require_once __DIR__ . '/pgs/dashboard-footer.php';
+
 ?>
 <!doctype html>
 <html>
@@ -341,6 +343,8 @@ font-weight:bold;
 a:hover {
 color:#FFE866;
 }
+
+<?php dashboard_footer_styles(); ?>
 
 </style>
 </head>
@@ -513,6 +517,8 @@ foreach ($nodes as $node):
 </div>
 
 </main>
+
+<?php dashboard_footer(); ?>
 
 </body>
 </html>

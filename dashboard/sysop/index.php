@@ -330,6 +330,8 @@ $mem = trim(shell_exec("free -m | awk '/Mem:/ {print $3 \" / \" $2 \" MB\"}'"));
 $disk = trim(shell_exec("df -h / | awk 'NR==2 {print $3 \" / \" $2 \" (\" $5 \")\"}'"));
 $cpuTemp = cpu_temp();
 
+require_once __DIR__ . '/../pgs/dashboard-footer.php';
+
 ?>
 <!doctype html>
 <html>
@@ -371,6 +373,7 @@ width:auto;
 max-height:180px;
 max-width:360px;
 }
+<?php dashboard_footer_styles(); ?>
 </style>
 </head>
 <body>
@@ -557,6 +560,8 @@ Find Ham Radio Services
 </div>
 
 </main>
+
+<?php dashboard_footer(); ?>
 
 </body>
 </html>

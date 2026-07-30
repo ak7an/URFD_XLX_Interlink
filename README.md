@@ -177,6 +177,8 @@ The Sysop Dashboard uses the native `urfd-health` engine for reflector health
 summaries. Monit can still be installed as external monitoring, but it is not
 required for dashboard health status.
 
+Deployed dashboards include a project attribution footer linking back to the GitHub repository.
+
 ---
 
 ## Quick Start

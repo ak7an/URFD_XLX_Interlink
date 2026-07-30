@@ -3312,3 +3312,22 @@ Conclusion:
 Fresh Pi 3 full-stack deployment validation passed.
 
 Installer is now release-candidate quality for Debian 13 arm64 with FTDI D2XX, TCD, dual ThumbDV, dashboard, RadioID tooling, Calling Home timer, service controls, and validation framework.
+
+
+---
+
+## Dashboard Attribution Footer
+
+Date: 2026-07-30
+
+Public and Sysop dashboards now include a shared project attribution footer:
+
+- Powered by URFD_XLX_Interlink -- AK7AN
+- GitHub link for deploying a URFD_XLX_Interlink system
+
+Implementation:
+
+- Added shared dashboard footer partial
+- Included footer on Public Dashboard
+- Included footer on Sysop Dashboard
+- Scoped footer styling keeps dashboard functionality unchanged
