@@ -30,6 +30,7 @@
 
 class CGateKeeper
 {
+	friend class CNativeGmTestAccess;
 public:
 	// constructor
 	CGateKeeper();

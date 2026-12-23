@@ -19,12 +19,15 @@
 #pragma once
 
 #include <unordered_map>
+#include <vector>
+#include <functional>
 
 #include "Users.h"
 #include "Clients.h"
 #include "Peers.h"
 #include "Protocols.h"
 #include "PacketStream.h"
+#include "NativeGmArbitrator.h"
 
 #ifndef NO_DHT
 #include "dht-values.h"
@@ -65,6 +68,12 @@ public:
 	std::shared_ptr<CPacketStream> OpenStream(std::unique_ptr<CDvHeaderPacket> &, std::shared_ptr<CClient>);
 	bool IsStreaming(char);
 	void CloseStream(std::shared_ptr<CPacketStream>);
+	uint64_t ReserveNativeGm(const CIp &, const std::string &, const CCallsign &, char &);
+	std::vector<CIp> CompleteNativeGm(const CIp &, const std::string &, const CCallsign &, char, uint64_t,
+		bool keepReservation = false, const std::function<void(const CIp &)> &deliver = {},
+		const std::vector<std::weak_ptr<CClient>> *allowed = nullptr,
+		std::vector<std::weak_ptr<CClient>> *capture = nullptr);
+	void ReleaseNativeGm(char, uint64_t);
 
 	// get
 	const CCallsign &GetCallsign(void) const        { return m_Callsign; }
@@ -111,6 +120,9 @@ protected:
 
 	// queues
 	std::unordered_map<char, std::shared_ptr<CPacketStream>> m_Stream;
+	CNativeGmArbitrator m_NativeGmArbitrator; // protected by m_Clients
+
+	friend class CNativeGmTestAccess;
 
 	// threads
 	std::atomic<bool> keep_running;

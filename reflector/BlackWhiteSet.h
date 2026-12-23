@@ -29,6 +29,7 @@
 
 class CBlackWhiteSet
 {
+	friend class CNativeGmTestAccess;
 public:
 	// constructor
 	CBlackWhiteSet() : m_LastModTime(0) {}

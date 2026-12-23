@@ -18,6 +18,10 @@
 
 #pragma once
 
+#include <array>
+#include <chrono>
+#include <vector>
+
 #include "Defines.h"
 #include "Timer.h"
 #include "Protocol.h"
@@ -72,6 +76,14 @@ public:
 	void Task(void);
 
 protected:
+	struct SNativeGmBurst;
+	// Native Yaesu GM diagnostic observer
+	void ObserveNativeGmPacket(const CBuffer &, const CIp &);
+	void ExpireNativeGmBursts(void);
+	void ProcessNativeGmForwarding(std::chrono::steady_clock::time_point);
+	bool IsNativeGmEcho(const SNativeGmBurst &, std::chrono::steady_clock::time_point);
+	virtual void SendNativeGmPacket(const CBuffer &, const CIp &);
+
 	// queue helper
 	void HandleQueue(void);
 
@@ -120,6 +132,42 @@ protected:
 	bool DebugDumpLastDvPacket(const CBuffer &);
 
 protected:
+	struct SNativeGmBurst
+	{
+		CIp endpoint;
+		std::array<uint8_t, 20U> sourceIds;
+		std::array<uint8_t, 20U> extendedCommand;
+		std::vector<CBuffer> packets;
+		unsigned int nextFrame;
+		unsigned int frameTotal;
+		std::chrono::steady_clock::time_point started;
+		char module = ' ';
+		uint64_t reservation = 0U;
+	};
+
+	std::vector<SNativeGmBurst> m_NativeGmBursts;
+	struct SNativeGmForward
+	{
+		CIp source;
+		std::string hotspot, radio;
+		char module;
+		uint64_t reservation;
+		std::vector<CBuffer> packets;
+		std::vector<std::weak_ptr<CClient>> recipients;
+		std::vector<CIp> deliveredEndpoints;
+		std::size_t nextPacket = 0U;
+		std::chrono::steady_clock::time_point firstSent, nextAt, expiresAt;
+	};
+	struct SNativeGmEcho
+	{
+		CIp endpoint;
+		std::vector<CBuffer> packets;
+		std::chrono::steady_clock::time_point firstSent, lastSent, expiresAt;
+	};
+	std::unordered_map<char, SNativeGmForward> m_NativeGmForwards;
+	std::vector<SNativeGmEcho> m_NativeGmEchoes;
+	bool m_NativeGmForwardingEnabled = false;
+
 	// for keep alive
 	CTimer m_LastKeepaliveTime;
 

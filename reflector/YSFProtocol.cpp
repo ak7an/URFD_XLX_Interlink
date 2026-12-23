@@ -18,6 +18,7 @@
 
 
 #include <string.h>
+#include <algorithm>
 #include "CRC.h"
 #include "YSFPayload.h"
 #include "YSFClient.h"
@@ -27,6 +28,30 @@
 
 #define REG_NAME_SIZE 16
 #define REG_DESC_SIZE 14
+
+namespace
+{
+constexpr std::size_t NATIVE_GM_MAX_PENDING = 128U;
+constexpr std::chrono::seconds NATIVE_GM_TIMEOUT(1);
+constexpr std::chrono::milliseconds NATIVE_GM_PACING(100);
+constexpr std::chrono::milliseconds NATIVE_GM_LATE_LIMIT(150);
+constexpr std::chrono::seconds NATIVE_GM_FORWARD_EXPIRY(1);
+constexpr std::chrono::seconds NATIVE_GM_ECHO_EXPIRY(1);
+constexpr std::size_t NATIVE_GM_ECHO_LIMIT = 2048U;
+
+std::string FormatYsfCallsignForLog(const uint8_t *data)
+{
+	std::string callsign;
+	callsign.reserve(YSF_CALLSIGN_LENGTH);
+	for (unsigned int i = 0U; i < YSF_CALLSIGN_LENGTH; i++)
+	{
+		const uint8_t character = data[i];
+		callsign.push_back(character >= 0x20U && character <= 0x7EU ? static_cast<char>(character) : '?');
+	}
+	const auto last = callsign.find_last_not_of(' ');
+	return last == std::string::npos ? std::string("<blank>") : callsign.substr(0U, last + 1U);
+}
+}
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // constructor
@@ -40,7 +65,17 @@ CYsfProtocol::CYsfProtocol()
 
 bool CYsfProtocol::Initialize(const char *type, const EProtocol ptype, const uint16_t port, const bool has_ipv4, const bool has_ipv6)
 {
+	for (const auto &burst : m_NativeGmBursts)
+		g_Reflector.ReleaseNativeGm(burst.module, burst.reservation);
+	m_NativeGmBursts.clear();
+	for (const auto &entry : m_NativeGmForwards)
+		g_Reflector.ReleaseNativeGm(entry.first, entry.second.reservation);
+	m_NativeGmForwards.clear();
+	m_NativeGmEchoes.clear();
+
 	// config data
+	m_NativeGmForwardingEnabled = g_Configure.Contains(g_Keys.ysf.nativegmforwarding) &&
+		g_Configure.GetBoolean(g_Keys.ysf.nativegmforwarding);
 	m_AutolinkModule = g_Configure.GetAutolinkModule(g_Keys.ysf.autolinkmod);
 	m_RegistrationId = g_Configure.GetUnsigned(g_Keys.ysf.ysfreflectordb.id);
 	m_RegistrationName.assign(g_Configure.GetString(g_Keys.ysf.ysfreflectordb.name));
@@ -66,6 +101,13 @@ void CYsfProtocol::Close(void)
 {
 	// base class
 	CProtocol::Close();
+	for (const auto &burst : m_NativeGmBursts)
+		g_Reflector.ReleaseNativeGm(burst.module, burst.reservation);
+	m_NativeGmBursts.clear();
+	for (const auto &entry : m_NativeGmForwards)
+		g_Reflector.ReleaseNativeGm(entry.first, entry.second.reservation);
+	m_NativeGmForwards.clear();
+	m_NativeGmEchoes.clear();
 
 	// and close wiresx handler
 	m_WiresxCmdHandler.Close();
@@ -103,6 +145,7 @@ void CYsfProtocol::Task(void)
 	}
 
 	// handle incoming packets
+	ExpireNativeGmBursts();
 #if YSF_IPV6==true
 #if YSF_IPV4==true
 	if ( ReceiveDS(Buffer, Ip, 20) )
@@ -113,6 +156,8 @@ void CYsfProtocol::Task(void)
 	if ( Receive4(Buffer, Ip, 20) )
 #endif
 	{
+		ObserveNativeGmPacket(Buffer, Ip);
+
 		// crack the packet
 		if ( IsValidDvPacket(Buffer, &Fich) )
 		{
@@ -237,6 +282,7 @@ void CYsfProtocol::Task(void)
 
 	// handle queue from reflector
 	HandleQueue();
+	ProcessNativeGmForwarding(std::chrono::steady_clock::now());
 
 	// keep client alive
 	if ( m_LastKeepaliveTime.time() > YSF_KEEPALIVE_PERIOD )
@@ -247,6 +293,276 @@ void CYsfProtocol::Task(void)
 		// update time
 		m_LastKeepaliveTime.start();
 	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// Native Yaesu GM diagnostic observer
+
+void CYsfProtocol::ExpireNativeGmBursts(void)
+{
+	const auto now = std::chrono::steady_clock::now();
+	m_NativeGmBursts.erase(std::remove_if(m_NativeGmBursts.begin(), m_NativeGmBursts.end(),
+		[now](const SNativeGmBurst &burst) {
+			if (now - burst.started < NATIVE_GM_TIMEOUT)
+				return false;
+			g_Reflector.ReleaseNativeGm(burst.module, burst.reservation);
+			return true;
+		}),
+		m_NativeGmBursts.end());
+}
+
+bool CYsfProtocol::IsNativeGmEcho(const SNativeGmBurst &burst,
+	std::chrono::steady_clock::time_point now)
+{
+	m_NativeGmEchoes.erase(std::remove_if(m_NativeGmEchoes.begin(), m_NativeGmEchoes.end(),
+		[now](const SNativeGmEcho &echo) { return echo.expiresAt <= now; }), m_NativeGmEchoes.end());
+	return std::any_of(m_NativeGmEchoes.begin(), m_NativeGmEchoes.end(),
+		[&burst](const SNativeGmEcho &echo) {
+			return echo.endpoint == burst.endpoint && burst.started >= echo.firstSent &&
+				burst.started <= echo.lastSent &&
+				echo.packets == burst.packets;
+		});
+}
+
+void CYsfProtocol::SendNativeGmPacket(const CBuffer &packet, const CIp &ip)
+{
+	Send(packet, ip);
+}
+
+void CYsfProtocol::ProcessNativeGmForwarding(std::chrono::steady_clock::time_point now)
+{
+	for (auto it = m_NativeGmForwards.begin(); it != m_NativeGmForwards.end(); )
+	{
+		auto &job = it->second;
+		if (now < job.nextAt)
+		{
+			++it;
+			continue;
+		}
+		if (now >= job.expiresAt || now - job.nextAt > NATIVE_GM_LATE_LIMIT)
+		{
+			g_Reflector.ReleaseNativeGm(job.module, job.reservation);
+			it = m_NativeGmForwards.erase(it);
+			continue;
+		}
+		const CBuffer &packet = job.packets[job.nextPacket];
+		const auto destinations = g_Reflector.CompleteNativeGm(job.source, job.hotspot,
+			CCallsign(job.radio), job.module, job.reservation, true,
+			[this, &packet](const CIp &destination) {
+				SendNativeGmPacket(packet, destination);
+			}, &job.recipients);
+		if (destinations.empty())
+		{
+			it = m_NativeGmForwards.erase(it);
+			continue;
+		}
+		if (job.nextPacket == 0U)
+		{
+			job.firstSent = now;
+			job.deliveredEndpoints = destinations;
+		}
+		else
+			job.deliveredEndpoints.erase(std::remove_if(job.deliveredEndpoints.begin(), job.deliveredEndpoints.end(),
+				[&destinations](const CIp &endpoint) {
+					return std::find(destinations.begin(), destinations.end(), endpoint) == destinations.end();
+				}), job.deliveredEndpoints.end());
+		job.nextPacket++;
+		if (job.nextPacket == job.packets.size())
+		{
+			for (const auto &destination : job.deliveredEndpoints)
+			{
+				if (m_NativeGmEchoes.size() >= NATIVE_GM_ECHO_LIMIT)
+					m_NativeGmEchoes.erase(m_NativeGmEchoes.begin());
+				m_NativeGmEchoes.push_back({destination, job.packets, job.firstSent,
+					now, now + NATIVE_GM_ECHO_EXPIRY});
+			}
+			g_Reflector.ReleaseNativeGm(job.module, job.reservation);
+			it = m_NativeGmForwards.erase(it);
+		}
+		else
+		{
+			job.nextAt += NATIVE_GM_PACING;
+			++it;
+		}
+	}
+}
+
+void CYsfProtocol::ObserveNativeGmPacket(const CBuffer &Buffer, const CIp &Ip)
+{
+	ExpireNativeGmBursts();
+
+	auto pending = std::find_if(m_NativeGmBursts.begin(), m_NativeGmBursts.end(),
+		[&Ip](const SNativeGmBurst &burst) { return burst.endpoint == Ip; });
+	auto rejectPending = [this, &pending]() {
+		if (pending != m_NativeGmBursts.end())
+		{
+			g_Reflector.ReleaseNativeGm(pending->module, pending->reservation);
+			m_NativeGmBursts.erase(pending);
+		}
+	};
+
+	static uint8_t tag[] = { 'Y', 'S', 'F', 'D' };
+	if (Buffer.size() < sizeof(tag) || Buffer.Compare(tag, sizeof(tag)) != 0)
+		return;
+	if (Buffer.size() != 155U)
+	{
+		rejectPending();
+		return;
+	}
+
+	CYSFFICH fich;
+	if (!fich.decode(Buffer.data() + 40U))
+	{
+		rejectPending();
+		return;
+	}
+
+	// A valid packet in another mode supersedes an incomplete GM burst from
+	// this endpoint. The packet continues through normal protocol processing.
+	if (fich.getDT() != YSF_DT_DATA_FR_MODE)
+	{
+		rejectPending();
+		return;
+	}
+
+	const uint8_t sequence = Buffer.data()[34U];
+	const bool isHeader = sequence == 0x00U && fich.getFI() == YSF_FI_HEADER &&
+		fich.getFN() == 0U && (fich.getFT() == 1U || fich.getFT() == 2U);
+
+	if (isHeader)
+	{
+		// A second header before timeout is a duplicate/out-of-order burst.
+		if (pending != m_NativeGmBursts.end())
+		{
+			rejectPending();
+			return;
+		}
+		if (m_NativeGmBursts.size() >= NATIVE_GM_MAX_PENDING)
+			return;
+
+		SNativeGmBurst burst;
+		burst.endpoint = Ip;
+		std::copy(Buffer.data() + 4U, Buffer.data() + 24U, burst.sourceIds.begin());
+		burst.frameTotal = fich.getFT();
+		burst.nextFrame = 1U;
+		burst.started = std::chrono::steady_clock::now();
+		burst.packets.reserve(burst.frameTotal + 3U);
+		burst.packets.push_back(Buffer);
+		m_NativeGmBursts.push_back(burst);
+		return;
+	}
+
+	if (pending == m_NativeGmBursts.end())
+		return;
+
+	if (!std::equal(pending->sourceIds.begin(), pending->sourceIds.end(), Buffer.data() + 4U))
+	{
+		rejectPending();
+		return;
+	}
+	if (fich.getFT() != pending->frameTotal)
+	{
+		rejectPending();
+		return;
+	}
+
+	const unsigned int frame = pending->nextFrame;
+	const bool isCommunication = frame <= pending->frameTotal + 1U &&
+		sequence == 2U * frame && fich.getFI() == YSF_FI_COMMUNICATIONS &&
+		fich.getFN() == frame - 1U;
+	if (isCommunication)
+	{
+		uint8_t data1[20U];
+		uint8_t data2[20U];
+		CYSFPayload payload;
+		if (!payload.readDataFRModeData1(Buffer.data() + 35U, data1) ||
+			!payload.readDataFRModeData2(Buffer.data() + 35U, data2))
+		{
+			rejectPending();
+			return;
+		}
+
+		if (frame == 2U &&
+			(data2[1U] != 0x47U || data2[2U] != (pending->frameTotal == 1U ? 0x63U : 0x64U) ||
+			 data2[3U] != 0x5FU ||
+			 (pending->frameTotal == 1U &&
+			  (data2[6U] != 0x03U || CCRC::addCRC(data2, 7U) != data2[7U]))))
+		{
+			rejectPending();
+			return;
+		}
+		if (frame == 2U && pending->frameTotal == 2U)
+			std::copy(data2, data2 + 20U, pending->extendedCommand.begin());
+		if (frame == 3U)
+		{
+			std::array<uint8_t, 25U> application;
+			std::copy(pending->extendedCommand.begin(), pending->extendedCommand.end(), application.begin());
+			std::copy(data1, data1 + 5U, application.begin() + 20U);
+			if (data1[4U] != 0x03U || CCRC::addCRC(application.data(), application.size()) != data1[5U] ||
+				!std::all_of(data1 + 6U, data1 + 20U, [](uint8_t byte) { return byte == 0U; }) ||
+				!std::all_of(data2, data2 + 20U, [](uint8_t byte) { return byte == 0U; }))
+			{
+				rejectPending();
+				return;
+			}
+		}
+
+		pending->packets.push_back(Buffer);
+		if (frame == pending->frameTotal + 1U)
+		{
+			const std::string hotspot = FormatYsfCallsignForLog(pending->sourceIds.data());
+			const std::string radio = FormatYsfCallsignForLog(pending->sourceIds.data() + YSF_CALLSIGN_LENGTH);
+			pending->reservation = g_Reflector.ReserveNativeGm(Ip, hotspot, CCallsign(radio), pending->module);
+		}
+		pending->nextFrame++;
+		return;
+	}
+
+	const bool isTerminator = sequence == 2U * pending->frameTotal + 5U &&
+		fich.getFI() == YSF_FI_TERMINATOR && fich.getFN() == 0U;
+	if (!isTerminator || pending->nextFrame != pending->frameTotal + 2U)
+	{
+		rejectPending();
+		return;
+	}
+	pending->packets.push_back(Buffer);
+	const bool returned = IsNativeGmEcho(*pending, std::chrono::steady_clock::now());
+
+	const std::string hotspot = FormatYsfCallsignForLog(pending->sourceIds.data());
+	const std::string radio = FormatYsfCallsignForLog(pending->sourceIds.data() + YSF_CALLSIGN_LENGTH);
+	const bool schedule = m_NativeGmForwardingEnabled && !returned && pending->reservation != 0U &&
+		m_NativeGmForwards.count(pending->module) == 0U;
+	std::vector<std::weak_ptr<CClient>> recipients;
+	const auto destinations = g_Reflector.CompleteNativeGm(Ip, hotspot, CCallsign(radio),
+		pending->module, pending->reservation, schedule, {}, nullptr, schedule ? &recipients : nullptr);
+	if (schedule && !destinations.empty())
+	{
+		SNativeGmForward job;
+		job.source = Ip;
+		job.hotspot = hotspot;
+		job.radio = radio;
+		job.module = pending->module;
+		job.reservation = pending->reservation;
+		job.packets = std::move(pending->packets);
+		job.recipients = std::move(recipients);
+		job.nextAt = std::chrono::steady_clock::now();
+		job.expiresAt = job.nextAt + NATIVE_GM_FORWARD_EXPIRY;
+		m_NativeGmForwards.emplace(job.module, std::move(job));
+	}
+	char module = ' ';
+	CClients *clients = g_Reflector.GetClients();
+	const std::shared_ptr<CClient> client = clients->FindClient(Ip, EProtocol::ysf);
+	if (client != nullptr)
+		module = client->GetReflectorModule();
+	g_Reflector.ReleaseClients();
+
+	std::cout << "YSF native GM presence burst from radio " << radio
+		<< " via hotspot " << hotspot << " at " << Ip;
+	if (module != ' ')
+		std::cout << " linked to module " << module;
+	std::cout << std::endl;
+
+	m_NativeGmBursts.erase(pending);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////

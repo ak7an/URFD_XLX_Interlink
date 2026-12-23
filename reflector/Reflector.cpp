@@ -189,7 +189,84 @@ void CReflector::Stop(void)
 
 bool CReflector::IsStreaming(char module)
 {
-	return false;
+	GetClients();
+	const auto stream = GetStream(module);
+	const bool busy = stream == nullptr || stream->IsOpen();
+	ReleaseClients();
+	return busy;
+}
+
+uint64_t CReflector::ReserveNativeGm(const CIp &ip, const std::string &hotspot,
+	const CCallsign &radio, char &module)
+{
+	module = ' ';
+	CClients *clients = GetClients();
+	const auto client = clients->FindClient(ip, EProtocol::ysf);
+	uint64_t token = 0U;
+	if (client != nullptr && client->IsAlive() && radio.IsValid() &&
+		client->GetCallsign().GetBase() == hotspot &&
+		g_GateKeeper.MayLink(client->GetCallsign(), ip, EProtocol::ysf) &&
+		g_GateKeeper.MayTransmit(radio, ip, EProtocol::ysf, client->GetReflectorModule()))
+	{
+		const char candidate = client->GetReflectorModule();
+		const auto stream = GetStream(candidate);
+		if (IsValidModule(candidate) && stream != nullptr)
+		{
+			module = candidate;
+			const auto held = m_NativeGmArbitrator.Source(candidate);
+			if (held == nullptr || !clients->IsClient(held) || held->GetReflectorModule() != candidate)
+				m_NativeGmArbitrator.Preempt(candidate);
+			token = m_NativeGmArbitrator.Reserve(candidate, stream->IsOpen(), client);
+		}
+	}
+	ReleaseClients();
+	return token;
+}
+
+std::vector<CIp> CReflector::CompleteNativeGm(const CIp &ip, const std::string &hotspot,
+	const CCallsign &radio, char module, uint64_t token, bool keepReservation,
+	const std::function<void(const CIp &)> &deliver,
+	const std::vector<std::weak_ptr<CClient>> *allowed,
+	std::vector<std::weak_ptr<CClient>> *capture)
+{
+	std::vector<CIp> destinations;
+	CClients *clients = GetClients();
+	struct SUnlockClients { CReflector &reflector; ~SUnlockClients() { reflector.ReleaseClients(); } } unlock{*this};
+	const auto stream = GetStream(module);
+	const auto source = clients->FindClient(ip, EProtocol::ysf);
+	if (m_NativeGmArbitrator.Owns(module, token, source) && stream != nullptr && !stream->IsOpen() &&
+		source != nullptr && source->IsAlive() && radio.IsValid() && source->GetReflectorModule() == module &&
+		source->GetCallsign().GetBase() == hotspot &&
+		g_GateKeeper.MayLink(source->GetCallsign(), ip, EProtocol::ysf) &&
+		g_GateKeeper.MayTransmit(radio, ip, EProtocol::ysf, module))
+	{
+		for (const auto &client : *clients)
+		{
+			if (client != source && client->GetProtocol() == EProtocol::ysf && client->IsAlive() &&
+				client->GetReflectorModule() == module && !(client->GetIp() == ip) &&
+				g_GateKeeper.MayLink(client->GetCallsign(), client->GetIp(), EProtocol::ysf) &&
+				(allowed == nullptr || std::any_of(allowed->begin(), allowed->end(),
+					[&client](const std::weak_ptr<CClient> &original) { return original.lock() == client; })) &&
+				std::find(destinations.begin(), destinations.end(), client->GetIp()) == destinations.end())
+			{
+				destinations.push_back(client->GetIp());
+				if (capture != nullptr)
+					capture->push_back(client);
+				if (deliver)
+					deliver(client->GetIp());
+			}
+		}
+	}
+	if (!keepReservation || destinations.empty())
+		m_NativeGmArbitrator.Release(module, token);
+	return destinations;
+}
+
+void CReflector::ReleaseNativeGm(char module, uint64_t token)
+{
+	GetClients();
+	m_NativeGmArbitrator.Release(module, token);
+	ReleaseClients();
 }
 
 // clients MUST have bee locked by the caller so we can freely access it within the function
@@ -230,6 +307,7 @@ std::shared_ptr<CPacketStream> CReflector::OpenStream(std::unique_ptr<CDvHeaderP
 	// is it available ?
 	if ( stream->OpenPacketStream(*DvHeader, client) )
 	{
+		m_NativeGmArbitrator.Preempt(module);
 		// stream open, mark client as master
 		// so that it can't be deleted
 		client->SetMasterOfModule(module);
@@ -279,11 +357,9 @@ void CReflector::CloseStream(std::shared_ptr<CPacketStream> stream)
 			std::cout << "Closing stream of module " << GetStreamModule(stream) << std::endl;
 		}
 
-		// release clients
-		ReleaseClients();
-
 		// and stop the queue
 		stream->ClosePacketStream();
+		ReleaseClients();
 	}
 }
 

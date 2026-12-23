@@ -32,6 +32,7 @@
 
 // ini file keywords
 #define JAUTOLINKMODULE          "AutoLinkModule"
+#define JNATIVEGMFORWARDING      "NativeGMForwarding"
 #define JBINDINGADDRESS          "BindingAddress"
 #define JBLACKLISTPATH           "BlacklistPath"
 #define JBOOTSTRAP               "Bootstrap"
@@ -428,6 +429,9 @@ bool CConfigure::ReadData(const std::string &path)
 					data[g_Keys.ysf.port] = getUnsigned(value, "YSF Port", 1024, 65535, 42000);
 				else if (0 == key.compare(JAUTOLINKMODULE))
 					setAutolink(JYSF, g_Keys.ysf.autolinkmod, value);
+				else if (0 == key.compare(JNATIVEGMFORWARDING))
+					data[g_Keys.ysf.nativegmforwarding] = value == "true" ? nlohmann::json(true) :
+						value == "false" ? nlohmann::json(false) : nlohmann::json(value);
 				else if (0 == key.compare(JDEFAULTTXFREQ))
 					data[g_Keys.ysf.defaulttxfreq] = getUnsigned(value, "YSF DefaultTxFreq", 40000000, 2600000000, 439000000);
 				else if (0 == key.compare(JDEFAULTRXFREQ))
@@ -754,6 +758,11 @@ bool CConfigure::ReadData(const std::string &path)
 	// YSF
 	isDefined(ErrorLevel::fatal, JYSF, JPORT, g_Keys.ysf.port, rval);
 	checkAutoLink(JYSF, JAUTOLINKMODULE, g_Keys.ysf.autolinkmod, rval);
+	if (data.contains(g_Keys.ysf.nativegmforwarding) && !data[g_Keys.ysf.nativegmforwarding].is_boolean())
+	{
+		std::cerr << "ERROR: [YSF] NativeGMForwarding must be true or false" << std::endl;
+		rval = true;
+	}
 	isDefined(ErrorLevel::fatal, JYSF, JDEFAULTRXFREQ, g_Keys.ysf.defaultrxfreq, rval);
 	isDefined(ErrorLevel::fatal, JYSF, JDEFAULTTXFREQ, g_Keys.ysf.defaulttxfreq, rval);
 	isDefined(ErrorLevel::mild, JYSF, JREGISTRATIONID, g_Keys.ysf.ysfreflectordb.id, rval);

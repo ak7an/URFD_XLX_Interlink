@@ -20,6 +20,9 @@ The reflector supports:
 - G3
 - XLX Interlink
 
+Native YSF GM observation, module arbitration, and optional same-module YSF
+packet forwarding are documented in [YSF_NATIVE_GM.md](YSF_NATIVE_GM.md).
+
 The reflector configuration is installed under `/usr/local/etc/`, with the
 primary runtime files:
 
