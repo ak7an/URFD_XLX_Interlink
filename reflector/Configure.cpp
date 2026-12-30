@@ -33,6 +33,7 @@
 // ini file keywords
 #define JAUTOLINKMODULE          "AutoLinkModule"
 #define JNATIVEGMFORWARDING      "NativeGMForwarding"
+#define JNATIVEVD2PRESERVATION   "NativeVD2Preservation"
 #define JBINDINGADDRESS          "BindingAddress"
 #define JBLACKLISTPATH           "BlacklistPath"
 #define JBOOTSTRAP               "Bootstrap"
@@ -432,6 +433,9 @@ bool CConfigure::ReadData(const std::string &path)
 				else if (0 == key.compare(JNATIVEGMFORWARDING))
 					data[g_Keys.ysf.nativegmforwarding] = value == "true" ? nlohmann::json(true) :
 						value == "false" ? nlohmann::json(false) : nlohmann::json(value);
+				else if (0 == key.compare(JNATIVEVD2PRESERVATION))
+					data[g_Keys.ysf.nativevd2preservation] = value == "true" ? nlohmann::json(true) :
+						value == "false" ? nlohmann::json(false) : nlohmann::json(value);
 				else if (0 == key.compare(JDEFAULTTXFREQ))
 					data[g_Keys.ysf.defaulttxfreq] = getUnsigned(value, "YSF DefaultTxFreq", 40000000, 2600000000, 439000000);
 				else if (0 == key.compare(JDEFAULTRXFREQ))
@@ -761,6 +765,11 @@ bool CConfigure::ReadData(const std::string &path)
 	if (data.contains(g_Keys.ysf.nativegmforwarding) && !data[g_Keys.ysf.nativegmforwarding].is_boolean())
 	{
 		std::cerr << "ERROR: [YSF] NativeGMForwarding must be true or false" << std::endl;
+		rval = true;
+	}
+	if (data.contains(g_Keys.ysf.nativevd2preservation) && !data[g_Keys.ysf.nativevd2preservation].is_boolean())
+	{
+		std::cerr << "ERROR: [YSF] NativeVD2Preservation must be true or false" << std::endl;
 		rval = true;
 	}
 	isDefined(ErrorLevel::fatal, JYSF, JDEFAULTRXFREQ, g_Keys.ysf.defaultrxfreq, rval);

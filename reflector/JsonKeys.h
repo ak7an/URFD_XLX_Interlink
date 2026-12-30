@@ -59,9 +59,9 @@ struct SJsonKeys {
 	p25 { "P25Port",  "P25AutolinkMod",   "P25ReflectorID" },
 	nxdn { "NXDNPort", "NXDNAutolinkMod", "NXDNReflectorID" };
 
-	struct YSF { const std::string port, autolinkmod, defaulttxfreq, defaultrxfreq, nativegmforwarding;
+	struct YSF { const std::string port, autolinkmod, defaulttxfreq, defaultrxfreq, nativegmforwarding, nativevd2preservation;
 		struct YSLREG { const std::string id, name, description; } ysfreflectordb; }
-	ysf { "YSFPort", "YSFAutoLinkMod", "YSFDefaultTxFreq", "YSFDefaultRxFreq", "YSFNativeGMForwarding",
+	ysf { "YSFPort", "YSFAutoLinkMod", "YSFDefaultTxFreq", "YSFDefaultRxFreq", "YSFNativeGMForwarding", "YSFNativeVD2Preservation",
 		{ "ysfrefdbid", "ysfrefdbname", "ysfrefdbdesc" } };
 
 	struct DB { const std::string url, mode, refreshmin, filepath; }

@@ -49,6 +49,7 @@ public:
 	// get
 	virtual bool IsValid(void) const             { return true; }
 	uint16_t     GetStreamId(void) const         { return m_uiStreamId; }
+	uint64_t     GetLocalStreamGeneration() const { return m_LocalStreamGeneration; }
 	uint16_t     M17FrameNumber(void) const      { return m_uiM17FrameNumber; }
 	uint8_t      GetPacketId(void) const         { return m_uiDstarPacketId; }
 	uint8_t      GetDstarPacketId(void) const    { return m_uiDstarPacketId; }
@@ -65,6 +66,7 @@ public:
 	// set
 	void UpdatePids(const uint32_t);
 	void SetPacketModule(char cMod) { m_cModule = cMod; }
+	void SetLocalStreamGeneration(uint64_t generation) { m_LocalStreamGeneration = generation; }
 	void SetLastPacket(bool value)  { m_bLastPacket = value; }
 	void SetLocalOrigin(void)       { m_eOrigin = EOrigin::local; }
 	void SetRemotePeerOrigin(void)  { m_eOrigin = EOrigin::peer; }
@@ -92,4 +94,6 @@ protected:
 	uint8_t    m_uiYsfPacketSubId;
 	uint8_t    m_uiYsfPacketFrameId;
 	uint8_t    m_uiNXDNPacketId;
+	// Local routing identity. Deliberately excluded from interlink serialization.
+	uint64_t   m_LocalStreamGeneration = 0;
 };

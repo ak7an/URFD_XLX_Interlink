@@ -55,9 +55,59 @@ class CYsfStreamCacheItem
 public:
 	CYsfStreamCacheItem()     {}
 	~CYsfStreamCacheItem()    {}
+	void Start(const CDvHeaderPacket &header)
+	{
+		m_dvHeader = header;
+		m_streamId = header.GetStreamId();
+		m_generation = header.GetLocalStreamGeneration();
+		m_frameMask = 0;
+		m_hasHeader = true;
+	}
+	bool End(uint16_t streamId, uint64_t generation)
+	{
+		if (!m_hasHeader || m_streamId != streamId || m_generation != generation)
+			return false;
+		m_frameMask = 0;
+		m_hasHeader = false;
+		return true;
+	}
+	bool AddFrame(const CDvFramePacket &frame)
+	{
+		const uint8_t sid = frame.GetYsfPacketSubId();
+		if (sid > 4 || !m_hasHeader || m_streamId != frame.GetStreamId() ||
+			m_generation != frame.GetLocalStreamGeneration())
+			return false;
+		if (sid == 0)
+		{
+			m_frameMask = 0;
+			m_networkFrame = frame.GetYsfPacketFrameId();
+			m_frameNumber = frame.GetYsfPacketId();
+		}
+		if (m_frameMask != static_cast<uint8_t>((1U << sid) - 1U) ||
+			m_networkFrame != frame.GetYsfPacketFrameId() ||
+			m_frameNumber != frame.GetYsfPacketId())
+		{
+			m_frameMask = 0;
+			return false;
+		}
+		m_dvFrames[sid] = frame;
+		m_frameMask |= static_cast<uint8_t>(1U << sid);
+		if (sid == 4)
+		{
+			m_frameMask = 0;
+			return true;
+		}
+		return false;
+	}
 
 	CDvHeaderPacket m_dvHeader;
 	CDvFramePacket  m_dvFrames[5];
+	uint8_t m_frameMask = 0;
+	uint16_t m_streamId = 0;
+	uint64_t m_generation = 0;
+	uint8_t m_networkFrame = 0;
+	uint8_t m_frameNumber = 0;
+	bool m_hasHeader = false;
 
 	//uint8_t  m_uiSeqId;
 };
@@ -167,6 +217,7 @@ protected:
 	std::unordered_map<char, SNativeGmForward> m_NativeGmForwards;
 	std::vector<SNativeGmEcho> m_NativeGmEchoes;
 	bool m_NativeGmForwardingEnabled = false;
+	bool m_NativeVD2PreservationEnabled = false;
 
 	// for keep alive
 	CTimer m_LastKeepaliveTime;

@@ -76,6 +76,8 @@ bool CYsfProtocol::Initialize(const char *type, const EProtocol ptype, const uin
 	// config data
 	m_NativeGmForwardingEnabled = g_Configure.Contains(g_Keys.ysf.nativegmforwarding) &&
 		g_Configure.GetBoolean(g_Keys.ysf.nativegmforwarding);
+	m_NativeVD2PreservationEnabled = g_Configure.Contains(g_Keys.ysf.nativevd2preservation) &&
+		g_Configure.GetBoolean(g_Keys.ysf.nativevd2preservation);
 	m_AutolinkModule = g_Configure.GetAutolinkModule(g_Keys.ysf.autolinkmod);
 	m_RegistrationId = g_Configure.GetUnsigned(g_Keys.ysf.ysfreflectordb.id);
 	m_RegistrationName.assign(g_Configure.GetString(g_Keys.ysf.ysfreflectordb.name));
@@ -108,6 +110,7 @@ void CYsfProtocol::Close(void)
 		g_Reflector.ReleaseNativeGm(entry.first, entry.second.reservation);
 	m_NativeGmForwards.clear();
 	m_NativeGmEchoes.clear();
+	m_StreamsCache.clear();
 
 	// and close wiresx handler
 	m_WiresxCmdHandler.Close();
@@ -634,9 +637,8 @@ void CYsfProtocol::HandleQueue(void)
 		// check if it's header
 		if ( packet->IsDvHeader() )
 		{
-			// update local stream cache
-			// this relies on queue feeder setting valid module id
-			m_StreamsCache[mod].m_dvHeader = CDvHeaderPacket((CDvHeaderPacket &)*packet.get());
+			auto &cache = m_StreamsCache[mod];
+			cache.Start((CDvHeaderPacket &)*packet.get());
 
 			// encode it
 			EncodeYSFHeaderPacket((CDvHeaderPacket &)*packet.get(), &buffer);
@@ -644,24 +646,17 @@ void CYsfProtocol::HandleQueue(void)
 		// check if it's a last frame
 		else if ( packet->IsLastPacket() )
 		{
-			// encode it
-			EncodeLastYSFPacket(m_StreamsCache[mod].m_dvHeader, &buffer);
+			auto &cache = m_StreamsCache[mod];
+			if (cache.End(packet->GetStreamId(), packet->GetLocalStreamGeneration()))
+				EncodeLastYSFPacket(cache.m_dvHeader, &buffer);
 		}
 		// otherwise, just a regular DV frame
 		else
 		{
-			// update local stream cache or send triplet when needed
-			uint8_t sid = packet->GetYsfPacketSubId();
-			if (sid <= 4)
-			{
-				//std::cout << (int)sid;
-				m_StreamsCache[mod].m_dvFrames[sid] = CDvFramePacket((CDvFramePacket &)*packet.get());
-				if ( sid == 4 )
-				{
-
-					EncodeYSFPacket(m_StreamsCache[mod].m_dvHeader, m_StreamsCache[mod].m_dvFrames, &buffer);
-				}
-			}
+			// Send only a complete, ordered set from one network frame.
+			auto &cache = m_StreamsCache[mod];
+			if (cache.AddFrame((CDvFramePacket &)*packet.get()))
+				EncodeYSFPacket(cache.m_dvHeader, cache.m_dvFrames, &buffer);
 		}
 
 		// send it
@@ -885,6 +880,19 @@ bool CYsfProtocol::IsValidDvFramePacket(const CIp &Ip, const CYSFFICH &Fich, con
 		frames[2] = std::unique_ptr<CDvFramePacket>(new CDvFramePacket(ambe2, uiStreamId, Fich.getFN(), 2, fid, csMY, false));
 		frames[3] = std::unique_ptr<CDvFramePacket>(new CDvFramePacket(ambe3, uiStreamId, Fich.getFN(), 3, fid, csMY, false));
 		frames[4] = std::unique_ptr<CDvFramePacket>(new CDvFramePacket(ambe4, uiStreamId, Fich.getFN(), 4, fid, csMY, false));
+		if (m_NativeVD2PreservationEnabled)
+		{
+			CDvFramePacket::YsfNativeVD2 native;
+			native.present = true;
+			native.frameNumber = Fich.getFN();
+			native.frameTotal = Fich.getFT();
+			native.networkFrame = fid;
+			CYSFPayload payload;
+			native.crcValid = payload.readVDMode2Data(&(Buffer.data()[35]), native.data.data());
+			if (!native.crcValid)
+				native.data.fill(0);
+			frames[0]->SetYsfNativeVD2(native);
+		}
 
 		// check validity of packets
 		if ( frames[0] && frames[0]->IsValid() && frames[1] && frames[1]->IsValid() && frames[2] && frames[2]->IsValid() && frames[3] && frames[3]->IsValid() && frames[4] && frames[4]->IsValid() )
@@ -1026,6 +1034,12 @@ bool CYsfProtocol::EncodeYSFPacket(const CDvHeaderPacket &Header, const CDvFrame
 	fich.setCS(2U);
 	fich.setFN(DvFrames[0].GetYsfPacketId());
 	fich.setFT(6U);
+	const auto &native = DvFrames[0].GetYsfNativeVD2();
+	const bool preserveNative = m_NativeVD2PreservationEnabled && native.present &&
+		DvFrames[0].IsLocalOrigin() && native.networkFrame == DvFrames[0].GetYsfPacketFrameId() &&
+		native.frameNumber == DvFrames[0].GetYsfPacketId();
+	if (preserveNative)
+		fich.setFT(native.frameTotal);
 	fich.setDev(0U);
 	fich.setMR(YSF_MR_BUSY);
 	fich.setDT(YSF_DT_VD_MODE2);
@@ -1043,7 +1057,10 @@ bool CYsfProtocol::EncodeYSFPacket(const CDvHeaderPacket &Header, const CDvFrame
 		CYsfUtils::EncodeVD2Vch((unsigned char *)DvFrames[i].GetCodecData(ECodecType::dmr), temp+35+(18*i));
 	}
 	// data
-	switch (DvFrames[0].GetYsfPacketId())
+	if (preserveNative)
+		payload.writeVDMode2Data(temp, native.crcValid ? native.data.data() :
+			(const unsigned char*)"          ");
+	else switch (DvFrames[0].GetYsfPacketId())
 	{
 	case 0:
 		// Dest

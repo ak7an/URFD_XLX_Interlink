@@ -21,6 +21,7 @@
 #include "Packet.h"
 #include "Callsign.h"
 #include "Timer.h"
+#include <array>
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // defines
@@ -40,6 +41,16 @@ class CDvFramePacket : public CPacket
 {
 	//friend class CCodecStream;
 public:
+	struct YsfNativeVD2 {
+		bool present = false;
+		bool crcValid = false;
+		uint8_t frameNumber = 0;
+		uint8_t frameTotal = 0;
+		uint8_t networkFrame = 0;
+		std::array<uint8_t, 10> data{};
+	};
+	void SetYsfNativeVD2(const YsfNativeVD2 &metadata) { m_YsfNativeVD2 = metadata; }
+	const YsfNativeVD2 &GetYsfNativeVD2() const { return m_YsfNativeVD2; }
 	// constructor
 	CDvFramePacket();
 	// DStar frame
@@ -90,6 +101,7 @@ public:
 	CTimer m_rtTimer;
 
 protected:
+	YsfNativeVD2 m_YsfNativeVD2;
 	// data (dstar)
 	uint8_t m_uiDvData[3];
 	// data (dmr)

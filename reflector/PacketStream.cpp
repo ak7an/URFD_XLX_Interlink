@@ -18,6 +18,9 @@
 
 
 #include "PacketStream.h"
+#include <atomic>
+
+namespace { std::atomic<uint64_t> nextLocalStreamGeneration{0}; }
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // constructor
@@ -54,8 +57,10 @@ bool CPacketStream::OpenPacketStream(const CDvHeaderPacket &DvHeader, std::share
 		// update status
 		m_bOpen = true;
 		m_uiStreamId = DvHeader.GetStreamId();
+		m_LocalStreamGeneration = ++nextLocalStreamGeneration;
 		m_uiPacketCntr = 0;
 		m_DvHeader = DvHeader;
+		m_DvHeader.SetLocalStreamGeneration(m_LocalStreamGeneration);
 		m_OwnerClient = client;
 		m_LastPacketTime.start();
 		if (m_CodecStream)
@@ -81,6 +86,7 @@ void CPacketStream::ClosePacketStream(void)
 void CPacketStream::Push(std::unique_ptr<CPacket> Packet)
 {
 	// update stream dependent packet data
+	Packet->SetLocalStreamGeneration(m_LocalStreamGeneration);
 	m_LastPacketTime.start();
 	if (Packet->IsDvFrame())
 	{

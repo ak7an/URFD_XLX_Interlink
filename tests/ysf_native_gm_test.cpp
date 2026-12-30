@@ -57,6 +57,9 @@ class TestYsfProtocol : public CYsfProtocol
 public:
 	struct SentPacket { CBuffer packet; CIp endpoint; };
 	void enableForwarding(bool enabled) { m_NativeGmForwardingEnabled = enabled; }
+	void enableVD2(bool enabled) { m_NativeVD2PreservationEnabled = enabled; }
+	bool encodeVoice(const CDvHeaderPacket &header, const CDvFramePacket *frames, CBuffer *buffer) const
+	{ return EncodeYSFPacket(header, frames, buffer); }
 	void process(std::chrono::steady_clock::time_point now) { ProcessNativeGmForwarding(now); }
 	std::size_t forwarding() const { return m_NativeGmForwards.size(); }
 	bool echo(const std::vector<CBuffer> &packets, const CIp &ip,
@@ -108,6 +111,129 @@ void require(bool condition, const char *message)
 {
 	if (!condition)
 		throw std::runtime_error(message);
+}
+
+void testNativeVD2Preservation()
+{
+	TestYsfProtocol protocol;
+	protocol.enableVD2(true);
+	const uint8_t voice[9] = {0};
+	const CCallsign station("N0TEST");
+	CDvHeaderPacket header(station, CCallsign("CQCQCQ"), station, station, 123, uint8_t{0});
+	for (uint8_t fn = 0; fn <= 7; ++fn)
+	{
+		CDvFramePacket frames[5];
+		for (uint8_t sid = 0; sid < 5; ++sid)
+			frames[sid] = CDvFramePacket(voice, 123, fn, sid, static_cast<uint8_t>(2 * fn), station, false);
+		CDvFramePacket::YsfNativeVD2 native;
+		native.present = native.crcValid = true;
+		native.frameNumber = fn;
+		native.frameTotal = fn == 7 ? 6 : 7;
+		native.networkFrame = static_cast<uint8_t>(2 * fn);
+		for (unsigned i = 0; i < native.data.size(); ++i)
+			native.data[i] = static_cast<uint8_t>(0x30 + fn + i);
+		frames[0].SetYsfNativeVD2(native);
+		frames[0].SetLocalStreamGeneration(99);
+		auto copied = frames[0].Copy();
+		auto &copy = static_cast<CDvFramePacket &>(*copied);
+		STCPacket transcoded = *copy.GetCodecPacket();
+		copy.SetCodecData(&transcoded);
+		require(copy.GetYsfNativeVD2().data == native.data, "VD2 metadata lost through copy/transcoder update");
+		require(copy.GetLocalStreamGeneration() == 99, "stream generation lost through copy/transcoder update");
+		copy.SetTCParams(0);
+		CBuffer interlink;
+		copy.EncodeInterlinkPacket(interlink);
+		CDvFramePacket received(interlink);
+		require(!received.GetYsfNativeVD2().present && received.GetLocalStreamGeneration() == 0,
+			"local metadata crossed the interlink wire format");
+		frames[0] = copy;
+		CBuffer encoded;
+		require(protocol.encodeVoice(header, frames, &encoded), "VD2 voice encode failed");
+		CYSFFICH fich;
+		require(fich.decode(encoded.data() + 40), "encoded VD2 FICH invalid");
+		require(fich.getFN() == fn && fich.getFT() == native.frameTotal, "native FICH numbering lost");
+		uint8_t data[10] = {};
+		CYSFPayload payload;
+		require(payload.readVDMode2Data(encoded.data() + 35, data), "encoded VD2 CRC invalid");
+		require(std::equal(data, data + 10, native.data.begin()), "native VD2 bytes changed");
+		if (fn == 6)
+		{
+			native.crcValid = false;
+			frames[0].SetYsfNativeVD2(native);
+			CBuffer invalid;
+			require(protocol.encodeVoice(header, frames, &invalid), "invalid VD2 voice encode failed");
+			CYSFFICH invalidFich;
+			require(invalidFich.decode(invalid.data() + 40) && invalidFich.getFN() == fn &&
+				invalidFich.getFT() == native.frameTotal, "invalid VD2 lost native numbering");
+			require(payload.readVDMode2Data(invalid.data() + 35, data), "invalid VD2 erasure CRC invalid");
+			require(std::all_of(data, data + 10, [](uint8_t byte) { return byte == ' '; }),
+				"invalid VD2 emitted native or synthetic GPS data");
+			protocol.enableVD2(false);
+			CBuffer disabled;
+			require(protocol.encodeVoice(header, frames, &disabled), "disabled VD2 voice encode failed");
+			CYSFFICH disabledFich;
+			require(disabledFich.decode(disabled.data() + 40) && disabledFich.getFT() == 6,
+				"disabled VD2 changed legacy FICH");
+			protocol.enableVD2(true);
+			frames[0].SetRemotePeerOrigin();
+			CBuffer remote;
+			require(protocol.encodeVoice(header, frames, &remote), "remote fallback encode failed");
+			CYSFFICH remoteFich;
+			require(remoteFich.decode(remote.data() + 40) && remoteFich.getFT() == 6,
+				"remote metadata crossed interlink boundary");
+			require(remote == disabled, "disabled output differs from remote legacy fallback");
+			frames[0].SetLocalOrigin();
+			frames[0].SetYsfNativeVD2(CDvFramePacket::YsfNativeVD2{});
+			CBuffer nonNative;
+			require(protocol.encodeVoice(header, frames, &nonNative) && nonNative == disabled,
+				"non-native source changed legacy synthetic output");
+		}
+	}
+}
+
+void testYsfAssembly()
+{
+	const uint8_t voice[9] = {};
+	const CCallsign station("N0TEST");
+	auto frame = [&](uint16_t stream, uint8_t fn, uint8_t sid, uint8_t network) {
+		return CDvFramePacket(voice, stream, fn, sid, network, station, false);
+	};
+	CYsfStreamCacheItem a, b;
+	a.Start(CDvHeaderPacket(station, CCallsign("CQCQCQ"), station, station, 12, uint8_t{0}));
+	b.Start(CDvHeaderPacket(station, CCallsign("CQCQCQ"), station, station, 13, uint8_t{0}));
+	require(!a.AddFrame(frame(12, 0, 4, 0)), "last subframe accepted without first four");
+	require(!a.AddFrame(frame(12, 0, 0, 0)), "first subframe completed group");
+	require(!a.AddFrame(frame(12, 0, 1, 0)), "second subframe completed group");
+	require(!a.AddFrame(frame(12, 0, 1, 0)), "duplicate subframe accepted");
+	require(!a.AddFrame(frame(12, 0, 2, 0)), "subframe accepted after duplicate");
+	require(!a.AddFrame(frame(12, 0, 0, 2)), "new first subframe completed group");
+	require(!a.AddFrame(frame(12, 0, 1, 4)), "different network frame accepted");
+	require(!a.AddFrame(frame(13, 0, 0, 2)), "different stream accepted");
+	require(!b.AddFrame(frame(13, 0, 0, 2)), "module B first subframe completed group");
+	require(!a.AddFrame(frame(12, 0, 0, 2)), "restart completed group");
+	for (uint8_t sid = 1; sid < 4; ++sid)
+		require(!a.AddFrame(frame(12, 0, sid, 2)), "early group completion");
+	require(a.AddFrame(frame(12, 0, 4, 2)), "complete group was not accepted");
+	require(!a.AddFrame(frame(12, 0, 4, 2)), "delayed duplicate completed group");
+	require(a.End(12, 0), "terminator did not end matching stream");
+	require(!a.AddFrame(frame(12, 0, 0, 4)), "terminated stream accepted a frame");
+	a.Start(CDvHeaderPacket(station, CCallsign("CQCQCQ"), station, station, 14, uint8_t{0}));
+	require(!a.AddFrame(frame(12, 0, 0, 4)), "previous stream accepted after reset");
+	require(!a.AddFrame(frame(14, 0, 0, 4)), "successive stream first frame completed group");
+	require(!a.End(12, 0), "unrelated terminator ended active stream");
+	a.Start(CDvHeaderPacket(station, CCallsign("CQCQCQ"), station, station, 14, uint8_t{0}));
+	require(!a.AddFrame(frame(14, 0, 1, 4)), "repeated header retained incomplete group");
+	require(!a.AddFrame(frame(14, 0, 0, 6)), "late entry header first frame completed group");
+	CDvHeaderPacket next(station, CCallsign("CQCQCQ"), station, station, 14, uint8_t{0});
+	next.SetLocalStreamGeneration(2);
+	a.Start(next);
+	auto stale = frame(14, 0, 0, 6);
+	stale.SetLocalStreamGeneration(1);
+	require(!a.AddFrame(stale), "previous transmission reused the current stream ID");
+	require(!a.End(14, 1), "previous transmission terminator ended the current stream");
+	auto current = frame(14, 0, 0, 6);
+	current.SetLocalStreamGeneration(2);
+	require(!a.AddFrame(current), "current transmission first frame completed group");
 }
 
 std::size_t countOccurrences(const std::string &text, const std::string &needle)
@@ -1138,6 +1264,8 @@ int main(int argc, char **argv)
 		require(argc == 1 || argc == 3 || argc == 4,
 			"usage: ysf_native_gm_test [hex-fixture-file expected-diagnostic-count [expire-incomplete]]");
 		testPreliminaryGmSignatures();
+		testNativeVD2Preservation();
+		testYsfAssembly();
 		testInvalidCommand();
 		testInvalidCrcs();
 		testOrderingAndIdentifiers();
